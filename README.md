@@ -1,4 +1,4 @@
-# RAG with LlamaIndex — From Vector Search to GraphRAG
+# RAG with LlamaIndex — Vector Search, GraphRAG, and RAPTOR
 
 A hands-on learning project exploring retrieval-augmented generation (RAG)
 techniques on a single corpus: Paul Graham's autobiographical essay
@@ -59,6 +59,51 @@ relations `FOUNDED / WORKED_AT / STUDIED_AT / WROTE / MOVED_TO / MET`.
   all 3 benchmark questions answered correctly, including the temporal
   one vector RAG failed.
 
+## Part 3 — RAPTOR (Dec 14, 2026)
+
+Recursive Abstractive Processing for Tree-Organized Retrieval:
+cluster chunk embeddings, summarize each cluster with an LLM, and
+index the summaries alongside the raw chunks ("collapsed tree").
+
+Stack: OpenAI `text-embedding-3-small` embeddings, scikit-learn
+PCA + GaussianMixture, `gpt-6-luna` for summarization.
+
+### Build
+- 40 chunks (512/50, same as before) → embedding matrix (40, 1536).
+- PCA reduces 1536-D → 10-D. Reason: a full-covariance GMM needs
+  d + d(d+1)/2 parameters per cluster — ~1.18M at d=1536 vs 65 at
+  d=10 — and 40 points cannot support the former.
+- GMM with 8 components, soft assignment at p > 0.1.
+  Cluster sizes: [10, 7, 8, 4, 1, 4, 5, 1].
+- No chunk cleared p > 0.1 for a second cluster: the model is
+  soft, but the result was effectively a hard partition.
+- Clusters were mostly consecutive chunk ranges (early life,
+  painting, Viaweb, post-Yahoo writing, YC, Lisp/Bel), with two
+  singletons and a few strays (e.g. a still-life painting chunk
+  inside the Viaweb cluster; footnote chunks clustered oddly —
+  embeddings capture style as well as topic).
+- Each cluster summarized into a level-2 node (3-4 sentences,
+  prompt explicitly preserves names, companies, places, dates).
+  Singleton summaries are mere paraphrases.
+
+### Querying — collapsed tree (40 leaves + 8 summaries, top_k=5)
+- Companies founded: Viaweb, Y Combinator (Aspra missed —
+  GraphRAG had it; abstraction loses facts).
+- Where he studied: Cornell, Harvard, RISD, Accademia — correct.
+- Immediately after Cornell: Harvard — temporal benchmark
+  PASSED (plain vector RAG failed it in Part 1).
+- Global themes question: strongest answer of the three
+  approaches so far. This is what RAPTOR is built for.
+- Surprise: all 20 retrieved nodes were level-1 summaries, zero
+  leaves. Short, entity-dense summaries outscore long, diluted
+  leaf chunks — summaries can crowd leaves out entirely, which
+  is dangerous for specific-fact questions. Production fixes:
+  per-level retrieval quotas, reranking, or query routing.
+
+**Lesson:** RAPTOR trades leaf-level precision for thematic
+coverage. Summaries must be cached, not regenerated — wording
+changed between runs despite temperature=0.
+
 ## Gotchas hit along the way
 
 - Local 4B model extraction timed out (thinking mode + slow generation);
@@ -83,11 +128,12 @@ export OPENAI_API_KEY="sk-..."   # or put it in ~/.zshrc
 neo4j console                    # separate terminal
 uv run python graph_rag.py       # build the graph
 uv run python graph_query.py     # query it
+uv run python raptor.py          # RAPTOR tree + benchmark queries
 ```
 
 ## Roadmap
 
-- [ ] RAPTOR (recursive tree summarization)
+- [X] RAPTOR (recursive tree summarization)
 - [ ] ColBERT (late interaction / MaxSim)
 - [ ] SPLADE (learned sparse retrieval)
 - [ ] Structured retrieval (text-to-SQL, DuckDB)
