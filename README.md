@@ -1,4 +1,4 @@
-# RAG with LlamaIndex — Vector Search, GraphRAG, and RAPTOR
+# RAG with LlamaIndex — Vector Search, GraphRAG, RAPTOR, and ColBERT
 
 A hands-on learning project exploring retrieval-augmented generation (RAG)
 techniques on a single corpus: Paul Graham's autobiographical essay
@@ -104,6 +104,51 @@ PCA + GaussianMixture, `gpt-6-luna` for summarization.
 coverage. Summaries must be cached, not regenerated — wording
 changed between runs despite temperature=0.
 
+## Part 4 — ColBERT (Dec 17, 2026)
+
+Late interaction: one 128-dim vector per token instead of one vector
+per chunk. Scoring is MaxSim — for each query token, take its best
+matching document token, then sum. Queries are padded to 32 tokens
+with [MASK] augmentation tokens, which also match and contribute.
+
+Stack: PyLate, `lightonai/colbertv2.0`, manual MaxSim in NumPy
+(no index — 121 chunks scored directly, as a reranker would).
+
+### Build
+
+- First run reused the 512/50 chunking: 37 chunks via
+  `SentenceSplitter.split_text()` (node-based path gave 40 earlier —
+  same settings, different count).
+- Aspra's only chunk ranked #2 for "What companies did Paul Graham
+  found?" — rare-token matching surfacing a fact RAPTOR's summaries
+  lost.
+- But one Bel/essays chunk ranked #1 on ALL FOUR benchmark questions,
+  by large margins (16.40 vs 10.14 on "Where did he study?").
+
+### Diagnosis — the name trap
+
+- Token-vector norms were exactly 1.000 (not a normalization bug).
+- Mask tokens contributed 12.26 of the winning chunk's score vs
+  1.63 from real query tokens.
+- Shrinking chunks to 160/16 (121 chunks, max 149 token vectors)
+  did not fix it — the same passage still won everything.
+- Sanity check on the model's documented example reproduced exact
+  scores (Mars 27.19, Venus 12.80): model and scoring path correct.
+- Root cause: that chunk contains "Does Paul Graham still code?" —
+  the ONLY occurrence of "Paul Graham" in the essay, which is
+  first-person throughout. Every benchmark question contains the
+  name; the answer-bearing chunks say "I".
+- Removing the name from the questions immediately produced
+  sensible rankings (YC chunk #1 for founded, Cornell chunks for
+  after-Cornell) with healthier scores (13–18).
+
+**Lesson:** token-level exact matching is brittle to entity mismatch
+between query and corpus. Production fixes: use ColBERT as a
+reranker over first-stage candidates, rewrite queries, or prepend
+contextual headers (title/author) to each chunk. Storage is the
+other cost: 15,613 token vectors × 128 dims for one essay, vs 121
+single vectors for dense retrieval — hence PLAID compression.
+
 ## Gotchas hit along the way
 
 - Local 4B model extraction timed out (thinking mode + slow generation);
@@ -129,12 +174,11 @@ neo4j console                    # separate terminal
 uv run python graph_rag.py       # build the graph
 uv run python graph_query.py     # query it
 uv run python raptor.py          # RAPTOR tree + benchmark queries
+uv run python colbert_small.py    # ColBERT MaxSim + benchmark queries
 ```
 
 ## Roadmap
 
-- [X] RAPTOR (recursive tree summarization)
-- [ ] ColBERT (late interaction / MaxSim)
 - [ ] SPLADE (learned sparse retrieval)
 - [ ] Structured retrieval (text-to-SQL, DuckDB)
 - [ ] PageIndex (vectorless tree-index RAG)
